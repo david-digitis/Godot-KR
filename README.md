@@ -25,6 +25,10 @@ sert à voir le jeu « comme publié » et à fabriquer les versions.
 3. Lancer `godot.windows.editor.double.x86_64.exe`, puis « Importer » ou « Ouvrir » le
    dossier `game` du jeu, comme avec l'officiel.
 
+Sous Linux (le serveur de dev du jeu tourne depuis les sources) : `godot-kr-<version>-linux-editor.zip`,
+binaire `godot.linuxbsd.editor.double.x86_64`, à rendre exécutable (`chmod 755`) après
+l'extraction. Dans le dépôt du jeu, `python3 tools/godot_kr.py install` fait tout ça.
+
 > ⚠️ **À l'ouverture, cet éditeur ajoute `"Double Precision"` dans `config/features` de
 > `project.godot`. Ne commitez jamais cette ligne** : elle ne doit pas entrer dans le dépôt du
 > jeu (un contrôle la refusera), sinon le Godot officiel de toute l'équipe se plaindra à
@@ -45,9 +49,22 @@ Tout se fait sur GitHub, aucune machine à préparer.
      binaires restent 30 jours dans les artefacts du lancement (pour un essai).
    - **release_tag** : le nom de la Release. Vide = la valeur de `ref`. Pour un commit,
      donner un nom lisible (`4.8-dev7`).
-3. Quatre machines compilent en parallèle (éditeur Windows, modèle d'export Windows release,
-   Windows debug, Linux release pour le serveur). Compter **environ 50 minutes** en tout.
+   - **only** et **add_to_release** : pour ajouter une cible à une Release qui existe déjà
+     (voir plus bas). Vides pour une version neuve.
+3. Cinq machines compilent en parallèle (éditeur Windows, éditeur Linux, modèle d'export
+   Windows release, Windows debug, Linux release pour le serveur). Compter **environ 50
+   minutes** en tout.
 4. Les binaires arrivent dans la Release (ou dans les artefacts du lancement).
+
+## Ajouter une cible à une Release existante
+
+`only` = la cible (`linux-editor`), `add_to_release` coché, `ref` et `release_tag` ceux de la
+Release. Seule cette cible est compilée ; ses fichiers sont **ajoutés** à la Release
+(`gh release upload`, sans écraser) et leurs lignes complètent `SHA256SUMS.txt`, le seul
+fichier réécrit. Le lancement s'arrête si un fichier existe déjà ou si le commit de Godot
+diffère de celui de la Release : les empreintes des binaires publiés sont vérifiées sur chaque
+poste de l'équipe, on n'en remplace aucun. C'est ainsi que l'éditeur Linux est entré dans
+`4.7.2-stable`.
 
 ## Changer de version de Godot
 
@@ -63,6 +80,7 @@ Tout se fait sur GitHub, aucune machine à préparer.
 | Fichier | Quoi |
 |---|---|
 | `godot-kr-<version>-windows-editor.zip` | l'éditeur Windows et sa console, avec les licences |
+| `godot-kr-<version>-linux-editor.zip` | l'éditeur Linux (`godot.linuxbsd.editor.double.x86_64`), avec les licences ; celui du serveur de dev |
 | `godot.windows.template_release.double.x86_64.exe` (et `.console.exe`) | modèle d'export Windows, version joueurs |
 | `godot.windows.template_debug.double.x86_64.exe` (et `.console.exe`) | modèle d'export Windows, version de débogage |
 | `godot.linuxbsd.template_release.double.x86_64` | modèle d'export Linux, celui du serveur de jeu |

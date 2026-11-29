@@ -1,6 +1,12 @@
-# Compile Godot en double precision : une cible par machine, les quatre en
+# Compile Godot en double precision : une cible par machine, les cinq en
 # parallele, puis (si demande) une Release avec les binaires.
 # Lancement a la main : onglet Actions > "Godot double precision" > Run workflow.
+#
+# Ajouter une cible a une Release qui existe deja (only + add_to_release) :
+# seule cette cible est compilee, ses fichiers sont AJOUTES a la Release et
+# SHA256SUMS.txt est complete. Aucun fichier deja publie n'est remplace (les
+# empreintes des binaires sont gravees dans tools/godot-kr.json du jeu) ; le
+# lancement s'arrete si un fichier existe deja ou si le commit de Godot differe.
 #
 # Duree : 45 a 90 min par cible sur une machine standard (4 coeurs, 16 Go).
 # lto=none tient dans 16 Go ; lto=full ne passe pas sur ces machines.
@@ -25,6 +31,14 @@ on:
         description: "Nom de la Release (vide = la valeur de ref ; pour un commit, ex. 4.8-dev7)"
         required: false
         default: ""
+      only:
+        description: "Une seule cible (vide = toutes) : win-editor, win-release, win-debug, linux-release, linux-editor"
+        required: false
+        default: ""
+      add_to_release:
+        description: "Ajouter les fichiers de la cible 'only' a la Release existante, sans rien remplacer"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [win-editor, win-release, win-debug, linux-release]
+        target: ${{ fromJSON(inputs.only && format('["{0}"]', inputs.only) || '["win-editor", "win-release", "win-debug", "linux-release", "linux-editor"]') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -79,7 +93,7 @@ jobs:
 
   release:
     needs: build
-    if: inputs.publish
+    if: inputs.publish || inputs.add_to_release
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -87,6 +101,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REF: ${{ inputs.ref }}
       TAG: ${{ inputs.release_tag || inputs.ref }}
+      ONLY: ${{ inputs.only }}
+      ADD: ${{ inputs.add_to_release }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -94,22 +110,41 @@ jobs:
 
       - name: Preparer les fichiers
         run: |
+          set -euo pipefail
+          if [ "$ADD" = "true" ] && [ -z "$ONLY" ]; then
+            echo "add_to_release demande une cible dans only."; exit 1
+          fi
+          if [ "$ADD" != "true" ] && [ -n "$ONLY" ]; then
+            echo "Une Release neuve contient toutes les cibles : only va avec add_to_release."; exit 1
+          fi
           mkdir release
-          for target in win-editor win-release win-debug linux-release; do
+          for target in $(ls artifacts); do
             cp "artifacts/$target/BUILD-INFO.txt" "release/BUILD-INFO-$target.txt"
+            case "$target" in
+              # L'editeur et sa console vont ensemble, avec la licence.
+              win-editor)
+                (cd artifacts/win-editor && zip -9 "../../release/godot-kr-$TAG-windows-editor.zip" \
+                  godot.windows.editor.*.exe LICENSE.txt COPYRIGHT.txt) ;;
+              # L'artefact perd le droit d'execution : on le remet avant de zipper.
+              linux-editor)
+                (cd artifacts/linux-editor && chmod 755 godot.linuxbsd.editor.double.x86_64 \
+                  && zip -9 "../../release/godot-kr-$TAG-linux-editor.zip" \
+                  godot.linuxbsd.editor.double.x86_64 LICENSE.txt COPYRIGHT.txt) ;;
+              # Les modeles d'export tels quels (le chemin se donne dans export_presets.cfg).
+              win-release) cp artifacts/win-release/godot.windows.template_release.* release/ ;;
+              win-debug) cp artifacts/win-debug/godot.windows.template_debug.* release/ ;;
+              linux-release) cp artifacts/linux-release/godot.linuxbsd.template_release.* release/ ;;
+              *) echo "Cible inconnue : $target"; exit 1 ;;
+            esac
           done
-          cp artifacts/linux-release/LICENSE.txt artifacts/linux-release/COPYRIGHT.txt release/
-          # L'editeur et sa console vont ensemble, avec la licence.
-          (cd artifacts/win-editor && zip -9 "../../release/godot-kr-$TAG-windows-editor.zip" \
-            godot.windows.editor.*.exe LICENSE.txt COPYRIGHT.txt)
-          # Les modeles d'export tels quels (le chemin se donne dans export_presets.cfg).
-          cp artifacts/win-release/godot.windows.template_release.* \
-             artifacts/win-debug/godot.windows.template_debug.* \
-             artifacts/linux-release/godot.linuxbsd.template_release.* release/
-          (cd release && sha256sum * > SHA256SUMS.txt)
+          if [ "$ADD" != "true" ]; then
+            cp artifacts/linux-release/LICENSE.txt artifacts/linux-release/COPYRIGHT.txt release/
+            (cd release && sha256sum * > SHA256SUMS.txt)
+          fi
           ls -la release
 
       - name: Publier la Release
+        if: ${{ !inputs.add_to_release }}
         run: |
           commit=$(sed -n 's/^commit *: //p' release/BUILD-INFO-win-editor.txt)
           options=$(sed -n 's/^options *: //p' release/BUILD-INFO-win-editor.txt)
@@ -121,12 +156,41 @@ jobs:
           - Statut de version : \`${{ inputs.version_status || 'stable' }}\`
           - Lancement : $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
 
-          Fichiers : l'éditeur Windows (zip), les modèles d'export Windows (release, debug)
-          et Linux (release, serveur), les \`BUILD-INFO-<cible>.txt\` (durée, taille),
-          \`SHA256SUMS.txt\`. Godot est sous licence MIT, ses tiers dans \`COPYRIGHT.txt\`.
+          Fichiers : l'éditeur Windows et l'éditeur Linux (zip), les modèles d'export Windows
+          (release, debug) et Linux (release, serveur), les \`BUILD-INFO-<cible>.txt\` (durée,
+          taille), \`SHA256SUMS.txt\`. Godot est sous licence MIT, ses tiers dans \`COPYRIGHT.txt\`.
           EOF
           gh release create "$TAG" release/* \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Godot $REF double précision" \
             --notes-file notes.md
+
+      # Ajouter sans rien remplacer : les binaires deja publies ont leurs
+      # empreintes gravees dans tools/godot-kr.json du jeu, sur chaque poste.
+      - name: Ajouter a la Release existante
+        if: inputs.add_to_release
+        run: |
+          set -euo pipefail
+          existing=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for file in release/*; do
+            name=$(basename "$file")
+            if grep -qxF "$name" <<<"$existing"; then
+              echo "Deja dans la Release $TAG : $name. Rien n'est remplace, arret."; exit 1
+            fi
+          done
+          mkdir before
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -D before \
+            -p SHA256SUMS.txt -p 'BUILD-INFO-*.txt'
+          old_commit=$(sed -n 's/^commit *: //p' before/BUILD-INFO-*.txt | sort -u)
+          new_commit=$(sed -n 's/^commit *: //p' "release/BUILD-INFO-$ONLY.txt")
+          if [ "$old_commit" != "$new_commit" ]; then
+            echo "Commit de Godot different : Release $old_commit, compile $new_commit. Arret."; exit 1
+          fi
+          # SHA256SUMS.txt garde ses lignes et recoit celles des fichiers neufs.
+          cp before/SHA256SUMS.txt SHA256SUMS.txt
+          (cd release && sha256sum *) >> SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" release/* --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name) \(.digest)"'
